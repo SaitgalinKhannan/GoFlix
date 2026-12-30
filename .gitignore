@@ -3,7 +3,7 @@
 /torrent_data
 /data/
 .env
-./server
+/server
 
 # Frontend
 /frontend/node_modules/
