@@ -239,6 +239,8 @@ go vet ./... && go test ./...          # conversion tests need ffmpeg
 cd desktop && cargo test && cargo run
 ```
 
+See [TORRENT_SEARCH.md](TORRENT_SEARCH.md) for finding film releases with Russian audio.
+
 ```
 cmd/server/               entry point
 configs/                  settings from the environment
