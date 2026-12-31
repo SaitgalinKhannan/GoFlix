@@ -695,6 +695,10 @@ func (c *Client) Files(infoHash string) ([]FileInfo, error) {
 	if !ok {
 		return nil, fmt.Errorf("torrent with infohash %s not found in client", infoHash)
 	}
+	// t.Files() panics while the magnet is still waiting for metadata.
+	if t.Info() == nil {
+		return nil, fmt.Errorf("metadata not available yet for %s", infoHash)
+	}
 	var files []FileInfo
 	for _, f := range t.Files() {
 		files = append(files, FileInfo{
