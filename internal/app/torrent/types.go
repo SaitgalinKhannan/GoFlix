@@ -62,4 +62,7 @@ type storedTorrent struct {
 	// Seeding indicates whether the user wants this torrent active in the client.
 	// false (default) means stopped/paused.
 	Seeding bool `json:"seeding"`
+	// Checked lists the files whose contents are known to be right. A restart
+	// reads only the files that look different now.
+	Checked []checkedFile `json:"checked,omitempty"`
 }

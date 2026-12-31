@@ -1,6 +1,7 @@
 package torrent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,12 +27,14 @@ var _ io.Closer = (*Client)(nil)
 type Client struct {
 	tClient         *torrent.Client
 	baseDir         string
+	metainfoDir     string // <infoHash>.torrent of every known torrent
 	pieceCompletion storage.PieceCompletion
 
 	mu       sync.Mutex
 	samples  map[string]*speedTracker // keyed by infoHash
 	paused   map[string]bool          // infoHash → paused (DisallowData* called)
 	checking map[string]bool          // infoHash → local data is being hash-checked
+	unread   map[string]bool          // infoHash → its files were found on the disk and never checked
 
 	limitMu         sync.RWMutex
 	speedLimits     SpeedLimits
@@ -101,7 +104,7 @@ func (st *speedTracker) current() (dlSpeed, ulSpeed int64) {
 }
 
 // NewClient creates a new torrent client downloading into clientBaseDir.
-func NewClient(clientBaseDir, pieceCompletionDir, speedLimitsFile string, defaults SpeedLimits) (*Client, error) {
+func NewClient(clientBaseDir, metainfoDir, speedLimitsFile string, defaults SpeedLimits) (*Client, error) {
 	if err := os.MkdirAll(clientBaseDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -131,6 +134,15 @@ func NewClient(clientBaseDir, pieceCompletionDir, speedLimitsFile string, defaul
 	// until the user explicitly stops them.
 	config.Seed = true
 
+	return newClient(config, clientBaseDir, metainfoDir, speedLimitsFile, limits, pieceCompletion)
+}
+
+func newClient(
+	config *torrent.ClientConfig,
+	clientBaseDir, metainfoDir, speedLimitsFile string,
+	limits SpeedLimits,
+	pieceCompletion storage.PieceCompletion,
+) (*Client, error) {
 	tClient, err := torrent.NewClient(config)
 	if err != nil {
 		return nil, err
@@ -139,14 +151,16 @@ func NewClient(clientBaseDir, pieceCompletionDir, speedLimitsFile string, defaul
 	return &Client{
 		tClient:         tClient,
 		baseDir:         clientBaseDir,
+		metainfoDir:     metainfoDir,
 		pieceCompletion: pieceCompletion,
 		samples:         make(map[string]*speedTracker),
 		paused:          make(map[string]bool),
 		checking:        make(map[string]bool),
+		unread:          make(map[string]bool),
 		speedLimits:     limits,
 		speedLimitsFile: speedLimitsFile,
-		downloadLimiter: downloadLimiter,
-		uploadLimiter:   uploadLimiter,
+		downloadLimiter: config.DownloadRateLimiter,
+		uploadLimiter:   config.UploadRateLimiter,
 	}, nil
 }
 
@@ -266,42 +280,125 @@ func (c *Client) HasTorrent(infoHash string) bool {
 	return ok
 }
 
-// AddMagnet adds a torrent from a magnet link and starts downloading.
+// errNoMetadata means nobody has told yet what is inside the torrent.
+var errNoMetadata = errors.New("no peer has sent the torrent metadata yet")
+
+// metadataPatience is how long a request may wait for the metadata.
+const metadataPatience = 15 * time.Second
+
+// addMagnet adds a torrent, or returns the one already in the client. With its
+// metadata saved earlier the torrent is ready at once, without any peers.
+func (c *Client) addMagnet(magnet string) (t *torrent.Torrent, isNew bool, err error) {
+	spec, err := c.magnetSpec(magnet)
+	if err != nil {
+		return nil, false, err
+	}
+	return c.tClient.AddTorrentSpec(spec)
+}
+
+// magnetSpec reads a magnet link and adds the metadata saved for it, if any.
+func (c *Client) magnetSpec(magnet string) (*torrent.TorrentSpec, error) {
+	spec, err := torrent.TorrentSpecFromMagnetUri(magnet)
+	if err != nil {
+		return nil, err
+	}
+	mi, err := metainfo.LoadFromFile(c.metainfoPath(spec.InfoHash))
+	switch {
+	case err == nil && mi.HashInfoBytes() == spec.InfoHash:
+		spec.InfoBytes = mi.InfoBytes
+	case err == nil:
+		log.Printf("[client] saved metadata of %s is damaged, asking peers", spec.InfoHash)
+	case !errors.Is(err, os.ErrNotExist):
+		log.Printf("[client] cannot read saved metadata of %s: %v", spec.InfoHash, err)
+	}
+	return spec, nil
+}
+
+func (c *Client) metainfoPath(hash metainfo.Hash) string {
+	return filepath.Join(c.metainfoDir, hash.HexString()+".torrent")
+}
+
+// saveMetainfo keeps the metadata, so that a restart does not depend on peers.
+func (c *Client) saveMetainfo(t *torrent.Torrent) {
+	mi := t.Metainfo()
+	path := c.metainfoPath(t.InfoHash())
+	if saved, err := metainfo.LoadFromFile(path); err == nil && saved.HashInfoBytes() == mi.HashInfoBytes() {
+		return
+	}
+	err := os.MkdirAll(c.metainfoDir, 0o700)
+	if err == nil {
+		var data bytes.Buffer
+		if err = mi.Write(&data); err == nil {
+			if err = os.WriteFile(path+".tmp", data.Bytes(), 0o600); err == nil {
+				err = os.Rename(path+".tmp", path)
+			}
+		}
+	}
+	if err != nil {
+		log.Printf("[client] cannot save metadata of %s: %v", t.Name(), err)
+	}
+}
+
+// startNew starts downloading a torrent, unless its files are already there.
+// Then errUnread is returned, and the torrent waits for a recheck.
+func (c *Client) startNew(t *torrent.Torrent) error {
+	c.saveMetainfo(t)
+	if c.findFiles(t.Info()) {
+		c.mu.Lock()
+		c.unread[t.InfoHash().String()] = true
+		c.mu.Unlock()
+		return errUnread
+	}
+	t.DownloadAll()
+	return nil
+}
+
+// errUnread means there are files of the torrent that nobody has checked yet.
+var errUnread = errors.New("the files have to be checked first")
+
+// needsRecheck reports whether an added torrent goes on only after a recheck.
+func needsRecheck(err error) bool {
+	return errors.Is(err, errNoMetadata) || errors.Is(err, errUnread)
+}
+
+// AddMagnet adds a torrent from a magnet link and starts downloading. If the
+// error needsRecheck, the torrent is in the client and the infohash is valid.
 func (c *Client) AddMagnet(magnet string) (infoHash string, err error) {
-	t, err := c.tClient.AddMagnet(magnet)
+	t, isNew, err := c.addMagnet(magnet)
 	if err != nil {
 		return "", err
-	}
-	if t == nil {
-		return "", fmt.Errorf("failed to add torrent: %s", magnet)
 	}
 
 	select {
 	case <-t.GotInfo():
-	case <-time.After(60 * time.Second):
-		return "", errors.New("timed out waiting for torrent metadata")
+	case <-time.After(metadataPatience):
+		return t.InfoHash().String(), errNoMetadata
 	}
-	t.DownloadAll()
-
-	return t.InfoHash().String(), nil
+	if isNew {
+		err = c.startNew(t)
+	}
+	return t.InfoHash().String(), err
 }
 
-// AddFile adds a torrent from a .torrent file path and starts downloading.
+// AddFile adds a torrent from a .torrent file path and starts downloading. See
+// AddMagnet about errors.
 func (c *Client) AddFile(path string) (infoHash string, err error) {
 	mi, err := metainfo.LoadFromFile(path)
 	if err != nil {
 		return "", err
 	}
-	t, err := c.tClient.AddTorrent(mi)
+	spec, err := torrent.TorrentSpecFromMetaInfoErr(mi)
 	if err != nil {
 		return "", err
 	}
-	if t == nil {
-		return "", fmt.Errorf("failed to add torrent from file: %s", path)
+	t, isNew, err := c.tClient.AddTorrentSpec(spec)
+	if err != nil {
+		return "", err
 	}
-
-	t.DownloadAll()
-	return t.InfoHash().String(), nil
+	if isNew {
+		err = c.startNew(t)
+	}
+	return t.InfoHash().String(), err
 }
 
 // StartSeeding re-enables download+upload for a torrent that's still in the
@@ -310,17 +407,14 @@ func (c *Client) AddFile(path string) (infoHash string, err error) {
 func (c *Client) StartSeeding(magnet string) (infoHash string, err error) {
 	// Re-adding a torrent that's already in the client is a no-op in anacrolix,
 	// and returns the existing *Torrent. We then just re-enable data flow.
-	t, err := c.tClient.AddMagnet(magnet)
+	t, _, err := c.addMagnet(magnet)
 	if err != nil {
 		return "", err
 	}
-	if t == nil {
-		return "", fmt.Errorf("failed to add torrent: %s", magnet)
-	}
 	select {
 	case <-t.GotInfo():
-	case <-time.After(60 * time.Second):
-		return "", errors.New("timed out waiting for torrent metadata")
+	case <-time.After(metadataPatience):
+		return "", errNoMetadata
 	}
 	c.mu.Lock()
 	checking := c.checking[t.InfoHash().String()]
@@ -365,9 +459,13 @@ func (c *Client) dropTorrent(infoHash string) {
 	if t, ok := c.tClient.Torrent(hash); ok {
 		t.Drop()
 	}
+	if err := os.Remove(c.metainfoPath(hash)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("[client] cannot remove saved metadata of %s: %v", infoHash, err)
+	}
 	c.mu.Lock()
 	delete(c.paused, infoHash)
 	delete(c.checking, infoHash)
+	delete(c.unread, infoHash)
 	c.mu.Unlock()
 }
 
@@ -377,29 +475,42 @@ func (c *Client) isPaused(infoHash string) bool {
 	return c.paused[infoHash]
 }
 
-// recheck forces a full piece-by-piece hash verification of local data. The
-// torrent remains paused when this returns; the service decides whether it
-// should resume based on the latest persisted user preference.
-func (c *Client) recheck(ctx context.Context, expectedInfoHash, magnet string) error {
+// recheck verifies local data piece by piece against its hashes, except for the
+// files that still look the way they do in known. It returns the files that are
+// right. The torrent remains paused when this returns; the service decides
+// whether it should resume based on the latest persisted user preference.
+//
+// It waits for the metadata as long as ctx allows: a torrent without peers is
+// not an error. Then waitTurn is called with the number of pieces to read.
+func (c *Client) recheck(
+	ctx context.Context,
+	expectedInfoHash, magnet string,
+	known []checkedFile,
+	waitTurn func(pieces int) error,
+) ([]checkedFile, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	t, err := c.tClient.AddMagnet(magnet)
+	spec, err := c.magnetSpec(magnet)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if t == nil {
-		return fmt.Errorf("failed to add torrent: %s", magnet)
+	// Otherwise the library reads unfinished files on its own, besides the check
+	// below and without waiting for its turn.
+	spec.DisableInitialPieceCheck = true
+	t, _, err := c.tClient.AddTorrentSpec(spec)
+	if err != nil {
+		return nil, err
 	}
 	infoHash := t.InfoHash().String()
 	if infoHash != expectedInfoHash {
-		return fmt.Errorf("magnet infohash %s does not match stored infohash %s", infoHash, expectedInfoHash)
+		return nil, fmt.Errorf("magnet infohash %s does not match stored infohash %s", infoHash, expectedInfoHash)
 	}
 
 	c.mu.Lock()
 	if c.checking[infoHash] {
 		c.mu.Unlock()
-		return fmt.Errorf("torrent %s is already being checked", infoHash)
+		return nil, fmt.Errorf("torrent %s is already being checked", infoHash)
 	}
 	c.checking[infoHash] = true
 	c.paused[infoHash] = true
@@ -423,12 +534,32 @@ func (c *Client) recheck(ctx context.Context, expectedInfoHash, magnet string) e
 	select {
 	case <-t.GotInfo():
 	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(60 * time.Second):
-		return errors.New("timed out waiting for torrent metadata")
+		return nil, ctx.Err()
 	}
+	c.saveMetainfo(t)
 
-	return t.VerifyDataContext(ctx)
+	unchanged := c.unchangedPieces(t.Info(), known)
+	var pieces []int
+	for i := range t.NumPieces() {
+		if !unchanged[i] || !t.PieceState(i).Complete {
+			pieces = append(pieces, i)
+		}
+	}
+	if err := waitTurn(len(pieces)); err != nil {
+		return nil, err
+	}
+	// Remember the files as they were before reading: a file changed meanwhile
+	// will look different next time.
+	before := c.lookAtFiles(t.Info())
+	for _, i := range pieces {
+		if err := t.Piece(i).VerifyDataContext(ctx); err != nil {
+			return nil, fmt.Errorf("verifying piece %d: %w", i, err)
+		}
+	}
+	c.mu.Lock()
+	delete(c.unread, infoHash)
+	c.mu.Unlock()
+	return completeFiles(t, before), nil
 }
 
 // DeleteFiles removes the torrent's downloaded data from disk.
@@ -442,8 +573,11 @@ func (c *Client) DeleteFiles(name string) {
 		log.Printf("[client] refusing to delete path outside base dir: %s", target)
 		return
 	}
-	if err := os.RemoveAll(target); err != nil {
-		log.Printf("[client] error removing %s: %v", target, err)
+	// An unfinished single-file torrent lives in "<name>.part".
+	for _, path := range []string{target, target + ".part"} {
+		if err := os.RemoveAll(path); err != nil {
+			log.Printf("[client] error removing %s: %v", path, err)
+		}
 	}
 }
 
@@ -523,7 +657,7 @@ func (c *Client) Statuses() []TorrentStatus {
 		if c.isPaused(infoHash) {
 			status = StatusPaused
 		}
-		if c.checking[infoHash] {
+		if c.checking[infoHash] || c.unread[infoHash] {
 			status = StatusChecking
 		}
 

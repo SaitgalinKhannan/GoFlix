@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"github.com/joho/godotenv"
@@ -12,18 +13,20 @@ import (
 // Config holds all application configuration loaded from the environment.
 type Config struct {
 	Port               string
+	LocalName          string // the server is also http://<LocalName>.local, empty to turn off
 	TorrentsStatesFile string
 	TorrentsDir        string
 	PieceCompletionDir string
 	SpeedLimitsFile    string
-	DownloadLimit      int64 // bytes/s, 0 means unlimited
-	UploadLimit        int64 // bytes/s, 0 means unlimited
+	ChannelsFile       string // channel numbers and viewing positions
+	AudioLanguage      string // preferred sound track, ISO 639-2
+	TempDir            string // pieces of films converted for phones
+	DownloadLimit      int64  // bytes/s, 0 means unlimited
+	UploadLimit        int64  // bytes/s, 0 means unlimited
 	// Auth (JWT access/refresh)
 	JWTSecret              string
 	AuthUsername           string
-	AuthPassword           string // plaintext; hashed at startup
-	JellyfinURL            string
-	JellyfinToken          string
+	AuthPassword           string // plaintext, hashed at startup; empty means no sign-in
 	MaxConcurrentDownloads int
 }
 
@@ -34,49 +37,45 @@ func LoadConfig() (*Config, error) {
 	}
 
 	cfg := &Config{
-		Port:                   os.Getenv("PORT"),
-		TorrentsStatesFile:     os.Getenv("TORRENTS_STATES_FILE"),
-		TorrentsDir:            os.Getenv("TORRENTS_DIR"),
-		PieceCompletionDir:     os.Getenv("PIECE_COMPLETION_DIR"),
-		SpeedLimitsFile:        os.Getenv("SPEED_LIMITS_FILE"),
 		DownloadLimit:          envKiBRate("DOWNLOAD_RATE_LIMIT_KIB"),
 		UploadLimit:            envKiBRate("UPLOAD_RATE_LIMIT_KIB"),
 		JWTSecret:              os.Getenv("JWT_SECRET"),
 		AuthUsername:           os.Getenv("AUTH_USERNAME"),
 		AuthPassword:           os.Getenv("AUTH_PASSWORD"),
-		JellyfinURL:            os.Getenv("JELLYFIN_URL"),
-		JellyfinToken:          os.Getenv("JELLYFIN_TOKEN"),
 		MaxConcurrentDownloads: envInt("MAX_CONCURRENT_DOWNLOADS", 3),
 	}
 
-	if cfg.Port == "" {
-		cfg.Port = "8081"
-	}
-	if cfg.TorrentsStatesFile == "" {
-		cfg.TorrentsStatesFile = "/app/data/torrent_states.json"
-	}
-	if cfg.TorrentsDir == "" {
-		cfg.TorrentsDir = "/app/data/torrents"
-	}
-	if cfg.PieceCompletionDir == "" {
-		cfg.PieceCompletionDir = "/app/data/torrent_data"
-	}
-	if cfg.SpeedLimitsFile == "" {
-		cfg.SpeedLimitsFile = "/app/data/speed_limits.json"
-	}
+	// DATA_DIR holds everything; the other paths matter only when set separately.
+	dataDir := envOr("DATA_DIR", "/app/data")
+	cfg.Port = envOr("PORT", envOr("TORRENT_PORT", "8081"))
+	cfg.LocalName = os.Getenv("LOCAL_NAME")
+	cfg.TorrentsDir = envOr("TORRENTS_DIR", filepath.Join(dataDir, "torrents"))
+	cfg.TorrentsStatesFile = envOr("TORRENTS_STATES_FILE", filepath.Join(dataDir, "torrent_states.json"))
+	cfg.PieceCompletionDir = envOr("PIECE_COMPLETION_DIR", filepath.Join(dataDir, "torrent_data"))
+	cfg.SpeedLimitsFile = envOr("SPEED_LIMITS_FILE", filepath.Join(dataDir, "speed_limits.json"))
+	cfg.ChannelsFile = envOr("CHANNELS_FILE", filepath.Join(dataDir, "channels.json"))
+	cfg.AudioLanguage = envOr("AUDIO_LANGUAGE", "rus")
+	cfg.TempDir = envOr("TEMP_DIR", os.TempDir())
 	if cfg.MaxConcurrentDownloads < 1 {
 		cfg.MaxConcurrentDownloads = 1
 	}
 
-	// Auth is required for the API to function.
+	// The key of the TV app is derived from it, even without a password.
 	if cfg.JWTSecret == "" {
 		return nil, fmt.Errorf("JWT_SECRET is required (generate one, e.g. openssl rand -hex 32)")
 	}
-	if cfg.AuthUsername == "" || cfg.AuthPassword == "" {
-		return nil, fmt.Errorf("AUTH_USERNAME and AUTH_PASSWORD are required")
+	if cfg.AuthUsername == "" && cfg.AuthPassword != "" {
+		return nil, fmt.Errorf("AUTH_PASSWORD needs AUTH_USERNAME")
 	}
 
 	return cfg, nil
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
 
 func envKiBRate(key string) int64 {

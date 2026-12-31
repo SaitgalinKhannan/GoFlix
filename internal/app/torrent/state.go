@@ -22,8 +22,9 @@ type StateManager struct {
 	stopChan chan struct{}
 	wg       sync.WaitGroup
 
-	// completion event channel, consumed by the event handler / Jellyfin hook
+	// completion event channel, consumed by the library
 	completedChan chan *storedTorrent
+	stopped       bool // completedChan is closed
 }
 
 // NewStateManager creates a state manager and loads any persisted torrents.
@@ -143,6 +144,7 @@ func (sm *StateManager) Add(t *storedTorrent) {
 		// Preserve addedAt / completedAt if already known.
 		t.AddedAt = existing.AddedAt
 		t.CompletedAt = existing.CompletedAt
+		t.Checked = existing.Checked
 	}
 	sm.states[t.InfoHash] = t
 	sm.mu.Unlock()
@@ -172,6 +174,26 @@ func (sm *StateManager) All() []storedTorrent {
 	return out
 }
 
+// SetInfo records what the metadata says about a torrent added without it.
+func (sm *StateManager) SetInfo(infoHash, name string, size int64) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if t, ok := sm.states[infoHash]; ok && (t.Name != name || t.Size != size) {
+		t.Name, t.Size = name, size
+		sm.scheduleSave()
+	}
+}
+
+// SetChecked records which files are known to be right.
+func (sm *StateManager) SetChecked(infoHash string, files []checkedFile) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if t, ok := sm.states[infoHash]; ok {
+		t.Checked = files
+		sm.scheduleSave()
+	}
+}
+
 // SetSeeding updates the user's seeding preference for a torrent.
 func (sm *StateManager) SetSeeding(infoHash string, seeding bool) bool {
 	sm.mu.Lock()
@@ -185,32 +207,27 @@ func (sm *StateManager) SetSeeding(infoHash string, seeding bool) bool {
 	return true
 }
 
-// MarkCompleted records the completion time and emits a completion event
-// (used to trigger the Jellyfin library refresh). Returns true if this call
-// is the one that marked completion (i.e. it was newly completed).
+// MarkCompleted records the completion time and emits a completion event.
+// Returns true if this call is the one that marked completion (i.e. it was newly
+// completed).
 func (sm *StateManager) MarkCompleted(infoHash string) bool {
 	sm.mu.Lock()
+	defer sm.mu.Unlock()
 	t, ok := sm.states[infoHash]
-	newlyCompleted := false
-	if ok {
-		if t.CompletedAt == nil {
-			now := time.Now()
-			t.CompletedAt = &now
-			newlyCompleted = true
-			sm.scheduleSave()
-		}
+	if !ok || t.CompletedAt != nil || sm.stopped {
+		return false
 	}
-	sm.mu.Unlock()
+	now := time.Now()
+	t.CompletedAt = &now
+	sm.scheduleSave()
 
-	if newlyCompleted && t != nil {
-		copy := *t
-		select {
-		case sm.completedChan <- &copy:
-		default:
-			log.Println("Completed channel full, dropping event")
-		}
+	copy := *t
+	select {
+	case sm.completedChan <- &copy:
+	default:
+		log.Println("Completed channel full, dropping event")
 	}
-	return newlyCompleted
+	return true
 }
 
 // MarkIncomplete clears stale completion metadata after a hash check finds
@@ -247,5 +264,9 @@ func (sm *StateManager) Stop() {
 	if err := sm.save(); err != nil {
 		log.Printf("Error during final save: %v", err)
 	}
+	// A check may be finishing right now.
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	sm.stopped = true
 	close(sm.completedChan)
 }

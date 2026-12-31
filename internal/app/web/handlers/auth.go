@@ -23,13 +23,11 @@ func LoginHandler(svc *auth.Service) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		if req.Username == "" || req.Password == "" {
-			writeJSONError(w, http.StatusBadRequest, "username and password are required")
-			return
-		}
-		if err := svc.VerifyCredentials(req.Username, req.Password); err != nil {
-			writeJSONError(w, http.StatusUnauthorized, "invalid credentials")
-			return
+		if !svc.Open() {
+			if err := svc.VerifyCredentials(req.Username, req.Password); err != nil {
+				writeJSONError(w, http.StatusUnauthorized, "invalid credentials")
+				return
+			}
 		}
 		pair, err := svc.Issue()
 		if err != nil {
@@ -48,13 +46,11 @@ func RefreshHandler(svc *auth.Service) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		if req.RefreshToken == "" {
-			writeJSONError(w, http.StatusBadRequest, "refreshToken is required")
-			return
-		}
-		if _, err := svc.Verify(req.RefreshToken, auth.RefreshTokenKind()); err != nil {
-			writeJSONError(w, http.StatusUnauthorized, "invalid or expired refresh token")
-			return
+		if !svc.Open() {
+			if _, err := svc.Verify(req.RefreshToken, auth.RefreshTokenKind()); err != nil {
+				writeJSONError(w, http.StatusUnauthorized, "invalid or expired refresh token")
+				return
+			}
 		}
 		pair, err := svc.Issue()
 		if err != nil {
@@ -62,6 +58,17 @@ func RefreshHandler(svc *auth.Service) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, pair)
+	}
+}
+
+// PlayerTokenHandler hands the permanent device token to a signed-in client.
+func PlayerTokenHandler(svc *auth.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		token := svc.PlayerToken()
+		if svc.Open() {
+			token = "open" // the real one stays secret, in case a password is set later
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"token": token})
 	}
 }
 

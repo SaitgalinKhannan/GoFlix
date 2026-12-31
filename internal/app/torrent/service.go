@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"sort"
 	"sync"
 	"time"
@@ -27,8 +26,9 @@ type Service struct {
 }
 
 type recheckJob struct {
-	err    string
-	cancel context.CancelFunc
+	err     string
+	waiting bool // nobody has told yet what is inside the torrent
+	cancel  context.CancelFunc
 }
 
 // NewService creates a new torrent service.
@@ -49,39 +49,35 @@ func NewService(client *Client, sm *StateManager, hub *StatusHub, maxConcurrent 
 // AddMagnet adds a torrent from a magnet link.
 func (s *Service) AddMagnet(magnet string) (*TorrentStatus, error) {
 	infoHash, err := s.client.AddMagnet(magnet)
-	if err != nil {
-		return nil, err
-	}
-	name := s.client.torrentName(infoHash)
-	size := s.client.torrentSize(infoHash)
-	s.state.Add(&storedTorrent{
-		InfoHash: infoHash,
-		Name:     name,
-		Magnet:   magnet,
-		Size:     size,
-		AddedAt:  time.Now(),
-		Seeding:  true,
-	})
-	s.publish()
-	return s.statusOf(infoHash), nil
+	return s.added(infoHash, magnet, err)
 }
 
 // AddFile adds a torrent from a .torrent file path.
 func (s *Service) AddFile(path, magnet string) (*TorrentStatus, error) {
 	infoHash, err := s.client.AddFile(path)
-	if err != nil {
+	return s.added(infoHash, magnet, err)
+}
+
+// added remembers a torrent that the client has just taken. The download starts
+// after a check when the client asks for one.
+func (s *Service) added(infoHash, magnet string, err error) (*TorrentStatus, error) {
+	if err != nil && !needsRecheck(err) {
 		return nil, err
 	}
 	name := s.client.torrentName(infoHash)
-	size := s.client.torrentSize(infoHash)
 	s.state.Add(&storedTorrent{
 		InfoHash: infoHash,
 		Name:     name,
 		Magnet:   magnet,
-		Size:     size,
+		Size:     s.client.torrentSize(infoHash),
 		AddedAt:  time.Now(),
 		Seeding:  true,
 	})
+	if st, ok := s.state.Get(infoHash); ok && err != nil {
+		if err := s.enqueueRecheck(*st, nil); err != nil {
+			log.Printf("Already checking %s: %v", name, err)
+		}
+	}
 	s.publish()
 	return s.statusOf(infoHash), nil
 }
@@ -163,7 +159,9 @@ func (s *Service) Delete(infoHash string, deleteFiles bool) error {
 	s.cancelRecheck(infoHash)
 	// Fully drop the torrent from the client (not just pause).
 	s.client.dropTorrent(infoHash)
-	if deleteFiles && ok {
+	// Without the metadata nothing has been downloaded, and the name comes from
+	// the magnet link: it may match the folder of another film.
+	if deleteFiles && ok && st.Size > 0 {
 		s.client.DeleteFiles(st.Name)
 	}
 	s.state.Remove(infoHash)
@@ -185,7 +183,7 @@ func (s *Service) StartSeeding(infoHash string) error {
 	if recheckErr, exists := s.recheckState(infoHash); exists {
 		s.state.SetSeeding(infoHash, true)
 		if recheckErr != "" {
-			return s.enqueueRecheck(*st)
+			return s.enqueueRecheck(*st, nil)
 		}
 		s.publish()
 		return nil
@@ -221,7 +219,7 @@ func (s *Service) Recheck(infoHash string) error {
 	if st.Magnet == "" {
 		return fmt.Errorf("no magnet link stored for torrent %s", infoHash)
 	}
-	return s.enqueueRecheck(*st)
+	return s.enqueueRecheck(*st, nil)
 }
 
 // SpeedLimits returns global download and upload limits in bytes per second.
@@ -235,9 +233,9 @@ func (s *Service) SetSpeedLimits(limits SpeedLimits) error {
 }
 
 // StartBackgroundWorkers runs the status broadcaster, the concurrent-download
-// scheduler, and the completion monitor. All stop on sigChan.
-func (s *Service) StartBackgroundWorkers(sigChan chan os.Signal) {
-	// Re-hash persisted torrents before trusting their completion state.
+// scheduler, and the completion monitor. All stop when ctx is done.
+func (s *Service) StartBackgroundWorkers(ctx context.Context) {
+	// Check persisted torrents before trusting their completion state.
 	s.resumeOnStartup()
 
 	// Broadcaster: builds statuses every second, marks completions, pushes to SSE hub.
@@ -248,7 +246,7 @@ func (s *Service) StartBackgroundWorkers(sigChan chan os.Signal) {
 			select {
 			case <-ticker.C:
 				s.tick()
-			case <-sigChan:
+			case <-ctx.Done():
 				log.Println("Stopping torrent monitor...")
 				return
 			}
@@ -263,7 +261,7 @@ func (s *Service) StartBackgroundWorkers(sigChan chan os.Signal) {
 			select {
 			case <-ticker.C:
 				s.enforceLimit()
-			case <-sigChan:
+			case <-ctx.Done():
 				log.Println("Stopping scheduler...")
 				return
 			}
@@ -271,47 +269,67 @@ func (s *Service) StartBackgroundWorkers(sigChan chan os.Signal) {
 	}()
 }
 
-// resumeOnStartup schedules every persisted torrent for a disk recheck. Active
-// torrents resume only after verification; user-paused torrents stay paused.
+// resumeOnStartup schedules a check of every persisted torrent that reads only
+// the files changed since they were last known to be right. Active torrents
+// resume only after it; user-paused torrents stay paused.
 func (s *Service) resumeOnStartup() {
 	for _, st := range s.state.All() {
 		if st.Magnet == "" {
 			log.Printf("Cannot recheck %s on startup: no magnet link stored", st.Name)
 			continue
 		}
-		if err := s.enqueueRecheck(st); err != nil {
+		if err := s.enqueueRecheck(st, st.Checked); err != nil {
 			log.Printf("Failed to queue startup recheck for %s: %v", st.Name, err)
 		}
 	}
 }
 
-func (s *Service) enqueueRecheck(st storedTorrent) error {
+// enqueueRecheck starts a check in the background. Files that still look the way
+// they do in known are not read.
+func (s *Service) enqueueRecheck(st storedTorrent, known []checkedFile) error {
 	s.recheckMu.Lock()
 	if job, ok := s.rechecks[st.InfoHash]; ok && job.err == "" {
 		s.recheckMu.Unlock()
 		return fmt.Errorf("torrent %s is already queued for recheck", st.InfoHash)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	job := &recheckJob{cancel: cancel}
+	job := &recheckJob{cancel: cancel, waiting: true}
 	s.rechecks[st.InfoHash] = job
 	s.recheckMu.Unlock()
 
 	s.publish()
-	go s.runRecheck(ctx, st, job)
+	go s.runRecheck(ctx, st, known, job)
 	return nil
 }
 
-func (s *Service) runRecheck(ctx context.Context, st storedTorrent, job *recheckJob) {
-	select {
-	case s.recheckSlots <- struct{}{}:
-	case <-ctx.Done():
-		return
-	}
-	defer func() { <-s.recheckSlots }()
-
-	log.Printf("Rechecking torrent data: %s", st.Name)
-	err := s.client.recheck(ctx, st.InfoHash, st.Magnet)
+func (s *Service) runRecheck(ctx context.Context, st storedTorrent, known []checkedFile, job *recheckJob) {
+	// Torrents wait for their metadata side by side and read the disk in turn.
+	reading := false
+	defer func() {
+		if reading {
+			<-s.recheckSlots
+		}
+	}()
+	checked, err := s.client.recheck(ctx, st.InfoHash, st.Magnet, known, func(pieces int) error {
+		s.recheckMu.Lock()
+		job.waiting = false
+		s.recheckMu.Unlock()
+		if pieces == 0 {
+			log.Printf("Files have not changed: %s", st.Name)
+			return nil
+		}
+		select {
+		case s.recheckSlots <- struct{}{}:
+			reading = true
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		log.Printf("Rechecking torrent data: %s, %d pieces", st.Name, pieces)
+		return nil
+	})
 	if err == nil {
+		s.state.SetChecked(st.InfoHash, checked)
+		s.state.SetInfo(st.InfoHash, s.client.torrentName(st.InfoHash), s.client.torrentSize(st.InfoHash))
 		if status := s.statusOf(st.InfoHash); status != nil && status.Progress >= 1 {
 			s.state.MarkCompleted(st.InfoHash)
 		} else {
@@ -353,8 +371,9 @@ func (s *Service) applyRecheckStatus(status *TorrentStatus) {
 	s.recheckMu.RLock()
 	job, ok := s.rechecks[status.InfoHash]
 	var recheckErr string
+	var waiting bool
 	if ok {
-		recheckErr = job.err
+		recheckErr, waiting = job.err, job.waiting
 	}
 	s.recheckMu.RUnlock()
 	if !ok {
@@ -369,6 +388,18 @@ func (s *Service) applyRecheckStatus(status *TorrentStatus) {
 	status.DownloadSpeed = 0
 	status.UploadSpeed = 0
 	status.Eta = 0
+	if !waiting {
+		return
+	}
+	// The files cannot be checked yet, so tell what is known about them.
+	status.Status = StatusMetadata
+	if status.CompletedAt != nil {
+		status.Status = StatusCompleted
+		status.Progress = 1
+		status.Downloaded = status.Size
+	} else if st, ok := s.state.Get(status.InfoHash); ok && !st.Seeding {
+		status.Status = StatusPaused
+	}
 }
 
 func (s *Service) recheckState(infoHash string) (string, bool) {
@@ -402,7 +433,12 @@ func (s *Service) tick() {
 	s.client.sampleSpeeds()
 	for _, status := range s.client.Statuses() {
 		if status.Status == StatusSeeding || status.Status == StatusCompleted {
-			s.state.MarkCompleted(status.InfoHash)
+			if s.state.MarkCompleted(status.InfoHash) {
+				// Not here: a big film may take a while to reach the disk.
+				go func(infoHash string) {
+					s.state.SetChecked(infoHash, s.client.downloadedFiles(infoHash))
+				}(status.InfoHash)
+			}
 		}
 	}
 	s.publish()

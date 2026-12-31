@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>GoFlix: нет связи</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-content: center; gap: 16px; padding: 24px;
+         background: #15130f; color: #f3ecdd; font: 17px/1.5 system-ui, sans-serif; }
+  .bars { display: flex; height: 72px; }
+  .bars i { flex: 1; }
+  h1 { margin: 0; font-size: 24px; }
+  p { margin: 0; color: #b3a995; max-width: 34ch; }
+  button { justify-self: start; border: 0; border-radius: 6px; padding: 14px 20px; font: inherit; font-weight: 600;
+           background: #f2c83f; color: #15130f; }
+</style>
+<div class="bars"><i style="background:#f2c83f"></i><i style="background:#5bc4cd"></i><i style="background:#84c96a"></i><i style="background:#e385b8"></i><i style="background:#f2745c"></i><i style="background:#85a3f5"></i></div>
+<h1>Сервер не отвечает</h1>
+<p>Проверь, что компьютер с фильмами включён и подключён к сети.</p>
+<button onclick="location.reload()">Попробовать снова</button>

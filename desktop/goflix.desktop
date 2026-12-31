@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=GoFlix
+Comment=Фильмы как телеканалы
+Exec=goflix %U
+Icon=goflix
+Categories=AudioVideo;Video;Player;
+MimeType=x-scheme-handler/magnet;application/x-bittorrent;
+StartupWMClass=goflix

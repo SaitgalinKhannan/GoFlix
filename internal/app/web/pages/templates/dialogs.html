@@ -1,0 +1,45 @@
+{{define "delete-dialog"}}
+<div class="shade" hx-on:click="if(event.target===this)document.getElementById('dialog').replaceChildren()">
+<form class="dialog c4" role="dialog" aria-modal="true" aria-labelledby="dt" hx-post="/torrents/{{.ID}}/delete" hx-target="#dialog">
+  <h2 id="dt">Удалить «{{title .Name}}»?</h2>
+  <p>{{.Name}}</p>
+  <label class="check"><input type="checkbox" name="files" value="1"> Удалить и файлы с диска, {{bytes .Downloaded}}</label>
+  <div class="ends">
+    <button type="button" class="btn" autofocus hx-on:click="document.getElementById('dialog').replaceChildren()">Оставить</button>
+    <button class="btn danger">Удалить</button>
+  </div>
+</form></div>
+{{end}}
+
+{{define "limits-dialog"}}
+<div class="shade" hx-on:click="if(event.target===this)document.getElementById('dialog').replaceChildren()">
+<form class="dialog c0" role="dialog" aria-modal="true" aria-labelledby="dt" hx-post="/limits" hx-target="#dialog">
+  <h2 id="dt">Скорость закачек</h2>
+  <p>Общий предел для всех закачек. Пустое поле – без ограничений.</p>
+  <label>Скачивание, МБ/с<input class="field" name="download" inputmode="decimal" value="{{mib .Download}}" autofocus></label>
+  <label>Раздача, МБ/с<input class="field" name="upload" inputmode="decimal" value="{{mib .Upload}}"></label>
+  <div class="ends">
+    <button type="button" class="btn" hx-on:click="document.getElementById('dialog').replaceChildren()">Отмена</button>
+    <button class="btn main">Сохранить</button>
+  </div>
+</form></div>
+{{end}}
+
+{{define "channel-dialog"}}
+<div class="shade" hx-on:click="if(event.target===this)document.getElementById('dialog').replaceChildren()">
+<form class="dialog c{{.Channel.Color}}" role="dialog" aria-modal="true" aria-labelledby="dt" hx-post="/channels/{{.Channel.ID}}" hx-target="#dialog">
+  <h2 id="dt">Канал {{.Channel.Number}}</h2>
+  <label>Название<input class="field" name="title" value="{{.Channel.Title}}" maxlength="120" autocomplete="off"></label>
+  {{if .Episodes}}<label>Серия<select class="field" name="file">
+    {{range .Episodes}}<option value="{{.File}}"{{if .Current}} selected{{end}}>{{.Label}}</option>{{end}}
+  </select></label>{{end}}
+  {{if .Audio}}<label>Звук<select class="field" name="audio">
+    {{range .Audio}}<option value="{{.Index}}"{{if .Current}} selected{{end}}>{{.Label}}</option>{{end}}
+  </select></label>{{end}}
+  {{if .Channel.Position}}<label class="check"><input type="checkbox" name="restart" value="1"> Начать сначала (сейчас {{clock .Channel.Position}})</label>{{end}}
+  <div class="ends">
+    <button type="button" class="btn" hx-on:click="document.getElementById('dialog').replaceChildren()">Отмена</button>
+    <button class="btn main">Сохранить</button>
+  </div>
+</form></div>
+{{end}}
