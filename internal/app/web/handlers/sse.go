@@ -20,7 +20,7 @@ func SSEHandler(service *torrent.Service) http.HandlerFunc {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
-		w.Header().Set("X-Accel-Buffering", "no") // disable nginx buffering
+		w.Header().Set("X-Accel-Buffering", "no") // no buffering in reverse proxies
 
 		ch, snapshot := service.Subscribe()
 		defer service.Unsubscribe(ch)

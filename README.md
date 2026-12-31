@@ -1,178 +1,189 @@
 # GoFlix
 
-Download torrents from your phone/PC and stream them to your TV via Jellyfin.
+Films as TV channels at home. The laptop downloads torrents, and every film
+becomes a channel with its own number and colour. Switch channels on the TV with
+▲▼, and each film goes on from where it was left, on any screen.
 
 ```
-Phone / PC (browser)
-   │  HTTPS via Cloudflare Tunnel
-   ▼
-frontend (nginx, Next.js static export)
-   │  fetch / SSE, JWT Bearer header
-   ▼
-torrent-service (Go, anacrolix/torrent)
-   │  writes files
-   ▼
-shared volume (goflix-data)
-   ▲
-   │  reads as a library
-jellyfin
-   │
-   ▼
-TV (Jellyfin app)
+torrents ──► server on the laptop (Go) ──┬──► Samsung TV app      (tv/)
+             downloads, channels, web    ├──► phone: PWA in the browser
+             page, sound conversion      └──► PC app, Rust + mpv  (desktop/)
 ```
 
-When a torrent finishes downloading, `torrent-service` calls
-`POST {JELLYFIN_URL}/Library/Refresh` so Jellyfin picks up the new file.
+- A film is one channel, a series is one channel whose episodes play in order.
+- The position is shared: start on the TV, finish on the phone.
+- Sound the TV cannot decode (DTS, TrueHD, AAC 7.1) is converted on the fly. The picture
+  is left alone unless the TV cannot decode it either.
+- No accounts and no password at home. A password can be set, see below.
 
-## Stack
+## Server
 
-- **torrent-service** — Go + [`anacrolix/torrent`](https://github.com/anacrolix/torrent). Downloads torrents, exposes a REST + SSE API, persists state to JSON.
-- **jellyfin** — official Docker image, shares the downloads volume read-only as a library.
-- **frontend** — Next.js (TypeScript, Tailwind), static export served by nginx. Proxies `/api` to torrent-service.
-- **orchestration** — Docker Compose.
-
-## Quick start (Docker Compose)
-
-1. **Configure** — copy and edit the environment file:
-   ```bash
-   cp .env.example .env
-   # set JWT_SECRET (openssl rand -hex 32), AUTH_USERNAME, AUTH_PASSWORD, and JELLYFIN_TOKEN
-   ```
-
-2. **Generate a Jellyfin API key** — Jellyfin → Dashboard → API Keys → "+". Put the token in `JELLYFIN_TOKEN`.
-
-3. **Start everything**:
-   ```bash
-   docker compose up -d --build
-   ```
-
-4. **Open the UI** at `http://<server>:8080` (set `FRONTEND_PORT` to change it), sign in with your `AUTH_USERNAME`/`AUTH_PASSWORD`, and paste a magnet link or drop a `.torrent` file.
-5. **Point Jellyfin at the media** (first run only): open Jellyfin at `http://<server>:8096`, finish setup, and add a **Media Library** with the folder `/data/torrents` — that's where downloads land (the `goflix-data` volume, mounted read-only).
-
-## Desktop shell (Tauri)
-
-`desktop/` contains the lightweight native shell for Linux desktops. It uses the
-system WebView rather than Electron and expects Docker Compose to be installed.
-The embedded UI talks directly to the published `torrent-service` port, so it
-does not need the nginx frontend container.
-
-On launch, the desktop app starts only `torrent-service`. Jellyfin is controlled
-from the **Desktop services** panel in the UI:
-
-- **Start Jellyfin** creates/starts its Compose container;
-- **Stop Jellyfin** stops the container without removing its config or cache;
-- **Restart** restarts it, and **Open** opens the configured local Jellyfin URL.
-
-**Choose folder** opens the native folder picker, writes an absolute `DATA_DIR`
-to the project `.env`, creates its required subfolders, and recreates the backend
-container. The Jellyfin container is also recreated so `/data` points at the new
-folder; the named `jellyfin-config` and `jellyfin-cache` volumes are preserved.
-
-Changing `DATA_DIR` does not move existing downloads. Move them manually before
-switching folders if they must remain available to Jellyfin.
-
-For development:
+One program that runs as a service of the current user. It needs Go to build and
+`ffmpeg` to play:
 
 ```bash
-cd desktop
-npm install
-npm run dev
+cp .env.example .env     # set DATA_DIR and JWT_SECRET (openssl rand -hex 32)
+./install.sh             # again after an update or a change in .env
 ```
-
-For a release build:
 
 ```bash
-cd desktop
-npm run build
+systemctl --user stop goflix         # until the next login or start
+journalctl --user -u goflix -f       # what it is doing
+./install.sh remove                  # films and settings stay
 ```
 
-The personal desktop build remembers the absolute checkout path it was built
-from, so the installed `.deb` can find `docker-compose.yml`. If the checkout is
-moved later, launch it with the new absolute project path:
+Open `http://<server>:8081` and paste a magnet link or choose a
+`.torrent` file. The film appears among the channels when it is downloaded.
+
+To run it on another computer, for example a small home server, build it here and
+install it there over SSH. That computer needs only systemd and `ffmpeg`:
 
 ```bash
-GOFLIX_PROJECT_DIR=/absolute/path/to/GoFlix goflix-desktop
+./deploy.sh user@host [folder for films]    # again after an update
 ```
 
-## Exposing the UI over the internet (Cloudflare Tunnel)
+Port 8081 has to be open there for the home network, for the TV above all.
 
-The `frontend` container (nginx) is the single entrypoint: it serves the UI and
-reverse-proxies `/api` to torrent-service. A `cloudflared` container exposes it on
-a public HTTPS hostname — no ports forwarded. The tunnel reaches `frontend` over the
-Docker network, so the public hostname sees the UI and the API as one origin.
+After a restart only films whose size or date has changed are read again. The
+"Проверить файлы" button of a download reads the whole film and finds silent
+damage, too.
 
-Setup is one variable:
+Docker works too: `docker compose up -d --build` with the same `.env`. Its files
+belong to root; `install.sh` tells what to do when moving away from it.
 
-1. In the Cloudflare dashboard: **Zero Trust → Networks → Tunnels → Create a tunnel**
-   (type *Cloudflared*).
-2. Add a **Public Hostname** to it, e.g. `goflix.yourdomain.com` →
-   Service `HTTP` / URL `frontend:80`.
-3. Copy the tunnel token into `.env`:
-   ```env
-   TUNNEL_TOKEN=eyJh…your…token…
-   ```
-4. Start with the tunnel profile:
-   ```bash
-   docker compose --profile tunnel up -d --build
-   ```
-5. Open `https://goflix.yourdomain.com`.
+### Configuration
 
-> Without `--profile tunnel`, `cloudflared` stays stopped and GoFlix is reachable
-> on the LAN at `http://<server>:8082` (or your `FRONTEND_PORT`).
+| Variable                   | Default                         | Description                                                  |
+| -------------------------- | ------------------------------- | ------------------------------------------------------------ |
+| `DATA_DIR`                 | `/app/data` (`.env`: `./data`) | Folder for films and state                                   |
+| `JWT_SECRET`               | _(required)_                    | The key of the TV app is derived from it; signs sessions     |
+| `AUTH_USERNAME`            | _(empty)_                       | Login for the web page and the PC app, see Password          |
+| `AUTH_PASSWORD`            | _(empty)_                       | Password (hashed at startup)                                 |
+| `PORT`, `TORRENT_PORT`     | `8081`                          | Port of the server (`PORT` wins if both are set)             |
+| `LOCAL_NAME`               | _(empty)_                       | `goflix` makes the server `http://goflix.local`, see below   |
+| `AUDIO_LANGUAGE`           | `rus`                           | Preferred sound track, ISO 639-2                             |
+| `MAX_CONCURRENT_DOWNLOADS` | `3`                             | Extra downloads wait in the queue                            |
+| `DOWNLOAD_RATE_LIMIT_KIB`  | `0`                             | Initial limit, `0` = unlimited; the page can change it later |
+| `UPLOAD_RATE_LIMIT_KIB`    | `0`                             | The same for uploads                                         |
+| `TUNNEL_TOKEN`             | _(empty)_                       | Cloudflare Tunnel, see below                                 |
+| `TORRENTS_DIR`             | `DATA_DIR/torrents`             | Films                                                        |
+| `TORRENTS_STATES_FILE`     | `DATA_DIR/torrent_states.json`  | Torrents to resume after a restart                           |
+| `CHANNELS_FILE`            | `DATA_DIR/channels.json`        | Channel numbers, titles and positions                        |
+| `SPEED_LIMITS_FILE`        | `DATA_DIR/speed_limits.json`    | Limits set on the page                                       |
+| `PIECE_COMPLETION_DIR`     | `DATA_DIR/torrent_data`         | Saved `.torrent` files, so a restart needs no peers          |
+| `TEMP_DIR`                 | system temp                     | Pieces converted for phones, about 1 GB per viewer           |
 
-## Configuration
+### Name in the home network
 
-All config is environment-driven (see `.env.example`):
+With `LOCAL_NAME=goflix` phones and computers open `http://goflix.local`, whatever
+the address of the server is. The router needs no settings; the server needs
+Avahi (`avahi-utils`, on Arch `avahi`). `install.sh` prints one more command that
+allows the port 80, otherwise the name needs `:8081` after it. The TV does not
+know such names, so its app is built with the address.
 
-| Variable                  | Default                          | Description                                              |
-| ------------------------- | -------------------------------- | ------------------------------------------------------- |
-| `PORT`                    | `8081`                           | torrent-service listen port                             |
-| `DATA_DIR`                | `./data`                         | Host folder bind-mounted into the containers (downloads + state). Use an absolute path. |
-| `TORRENTS_DIR`            | `/app/data/torrents`            | Where downloaded media is written (inside the container) |
-| `PIECE_COMPLETION_DIR`    | `/app/data/torrent_data`        | Legacy setting (completion is rebuilt by startup recheck) |
-| `TORRENTS_STATES_FILE`    | `/app/data/torrent_states.json` | Persisted torrent list (for resume after restart)        |
-| `SPEED_LIMITS_FILE`       | `/app/data/speed_limits.json`   | Persisted global download/upload limits                  |
-| `DOWNLOAD_RATE_LIMIT_KIB` | `0`                              | Initial global download limit in KiB/s (`0` = unlimited) |
-| `UPLOAD_RATE_LIMIT_KIB`   | `0`                              | Initial global upload limit in KiB/s (`0` = unlimited)   |
-| `JWT_SECRET`              | _(required)_                     | Secret signing JWTs (`openssl rand -hex 32`)             |
-| `AUTH_USERNAME`           | _(required)_                     | Username for the UI login                                |
-| `AUTH_PASSWORD`           | _(required)_                     | Password for the UI login (hashed at startup)            |
-| `JELLYFIN_URL`            | `http://jellyfin:8096`          | Jellyfin base URL for the refresh hook                   |
-| `JELLYFIN_TOKEN`          | _(empty)_                        | Jellyfin API key (`X-Emby-Token`). Empty disables hook   |
-| `MAX_CONCURRENT_DOWNLOADS`| `3`                              | Cap on simultaneous downloads (extras are paused)        |
-| `TUNNEL_TOKEN`            | _(empty)_                        | Cloudflare tunnel token. Set it → UI is public on HTTPS  |
+### Password
+
+There is none by default: everybody in the home network can watch, add and delete
+films. Such a server answers only to home addresses (`goflix.local`, an IP
+address, Tailscale) and refuses requests that other web sites send from a browser
+at home. Set `AUTH_USERNAME` and `AUTH_PASSWORD` before opening the server to the
+internet; the tunnel below does not work without them.
+
+### HTTPS
+
+Phones install the page as an app only over HTTPS. Either of these gives it:
+
+- **Tailscale**: `tailscale serve --bg 8081`, then open the address it prints.
+- **Cloudflare Tunnel** (with Docker): create a tunnel (Zero Trust → Networks → Tunnels), route
+  a public hostname to `http://torrent-service:8081`, put the token into
+  `TUNNEL_TOKEN` and start with `docker compose --profile tunnel up -d --build`.
+
+## Samsung TV app (`tv/`)
+
+For TVs with Tizen 5.0 and newer. It needs Tizen Studio CLI, the TV in developer
+mode and a Samsung certificate made for this TV:
+
+```bash
+# once: tell Tizen Studio about the certificate
+tizen security-profiles add -n GoFlix -a author.p12 -p … -d distributor.p12 -dp …
+# build, sign and install
+tv/build.sh http://<server>:8081 <TV address>
+```
+
+Build it again when the server's address or `JWT_SECRET` changes. Reserve both
+addresses in the router, so that they do not.
+
+| Key            | Action                                                             |
+| -------------- | ------------------------------------------------------------------ |
+| ▲ ▼, CH        | Choose a channel; it turns on by itself or with OK                 |
+| ◀ ▶            | Rewind; hold to go faster                                          |
+| OK, play/pause | Pause                                                              |
+| ▼ on pause     | Episode, sound track, start again                                  |
+| 0–9            | Channel by number                                                  |
+| Back           | All films: arrows and OK; the film goes on until another is chosen |
+| Back in it, ×2 | Leave                                                              |
+
+## PC app (`desktop/`)
+
+Rust, egui and mpv: plays the original files with hardware decoding, shows
+subtitles, manages downloads.
+
+```bash
+sudo apt install libmpv2     # the player library
+desktop/install.sh           # needs Rust; installs into ~/.local
+```
+
+Keys: ▲▼ channels, ◀▶ 10 seconds, Space pause, F full screen, A sound, S
+subtitles, +/− volume, digits, Esc back. `GOFLIX_MPV="hwdec=no"` passes options to
+mpv if the video card misbehaves.
+
+## Phone
+
+Open the page and choose "Add to Home screen". On Android, magnet links can then
+be shared to GoFlix. The player is the browser's own `<video>` with our buttons.
+
+The quality button of the player offers 720p, 1080p and the picture from the file
+(4K if the film has it). The first two are converted while playing, on the
+graphics card if there is one that can (VAAPI). The last one is only repacked, so
+it costs the server nothing, but it needs a phone that decodes the format and
+Wi-Fi faster than the bitrate shown next to it. The choice is remembered.
 
 ## API
 
-All `/api/v1` endpoints (except `/auth/*`) require a JWT access token in the
-`Authorization: Bearer <token>` header. Obtain one via login.
+Without a password no keys are needed. With one, `/api/v1/auth/*` and `/api/health`
+are public. Downloads and settings need `Authorization: Bearer
+<access token>` (15 minutes, renewed with the refresh token). Watching also works
+with the page's cookie or the permanent player token, sent as `X-Player-Token` or
+`?token=`.
 
 ```
-POST   /api/v1/auth/login           { username, password } → { accessToken, refreshToken, expiresIn }
-POST   /api/v1/auth/refresh         { refreshToken } → new token pair
-POST   /api/v1/torrents             multipart/form-data: "magnet" (string) OR "file" (.torrent)
-                                    → 201 TorrentStatus
-GET    /api/v1/torrents              → 200 TorrentStatus[]
-GET    /api/v1/torrents/{id}         → 200 TorrentStatus (with files[])
+POST   /api/v1/auth/login            { username, password } → { accessToken, refreshToken, expiresIn }
+POST   /api/v1/auth/refresh          { refreshToken } → new token pair
+
+Downloads
+GET    /api/v1/torrents              → TorrentStatus[]
+POST   /api/v1/torrents              multipart/form-data: "magnet" or "file" → 201 TorrentStatus
+GET    /api/v1/torrents/{id}         → TorrentStatus with files[]
 DELETE /api/v1/torrents/{id}         ?deleteFiles=true → 204
-POST   /api/v1/torrents/{id}/start   → 200   (resume downloading/seeding)
-POST   /api/v1/torrents/{id}/stop    → 200   (stop, files preserved)
-POST   /api/v1/torrents/{id}/recheck → 202   (queue full piece hash verification)
-GET    /api/v1/settings/speed-limits  → 200   ({ download, upload } bytes/s)
-PUT    /api/v1/settings/speed-limits  → 200   (update and persist global limits)
-GET    /api/v1/events                Server-Sent Events: live TorrentStatus[] stream
-```
+POST   /api/v1/torrents/{id}/start | /stop | /recheck
+GET    /api/v1/settings/speed-limits → { download, upload } bytes/s
+PUT    /api/v1/settings/speed-limits
+GET    /api/v1/events                Server-Sent Events: live TorrentStatus[]
+GET    /api/v1/player-token          → { token }
 
-Authentication uses JWT: login returns a short-lived **access token** (15 min)
-and a long-lived **refresh token** (30 days). The frontend stores both and
-auto-refreshes on a 401.
-
-Unauthenticated helpers:
-
-```
-GET    /api/files/tree              file tree under the downloads dir
-GET    /api/files?path=<path>       list a directory
-GET    /api/health                  → 200 OK
+Watching
+GET    /api/v1/channels              → Channel[]
+POST   /api/v1/channels/progress     { channel, file, position, finished, stopped } → Channel to go on with
+GET    /api/v1/channels/{id}/options → { episodes[], audio[] }
+POST   /api/v1/channels/{id}/options { file, audio, restart } → Channel
+GET    /api/v1/media/{file}          the file itself, with ranges
+GET    /api/v1/media/{file}/keyframe ?at= → { start }: where a converted stream can begin
+GET    /api/v1/media/{file}/convert  ?audio=&start=&video=1 → MPEG-TS with AC-3 sound
+POST   /api/v1/media/{file}/hls      ?audio=&quality=720|1080|original&at= → { session, url }
+GET    /api/v1/hls/{session}/index.m3u8
+GET    /api/v1/hls/{session}/init.mp4
+GET    /api/v1/hls/{session}/{piece:[0-9]+}.ts | .m4s
+POST   /api/v1/hls/{session}/close
 ```
 
 ```ts
@@ -198,7 +209,7 @@ type TorrentStatus = {
 ### Examples
 
 ```bash
-# Login → save the access token
+# Only with a password: login → save the access token
 TOKEN=$(curl -s -X POST http://localhost:8081/api/v1/auth/login \
   -H "Content-Type: application/json" \
   -d '{"username":"admin","password":"admin"}' | jq -r .accessToken)
@@ -221,36 +232,20 @@ curl -X DELETE "http://localhost:8081/api/v1/torrents/<id>?deleteFiles=true" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
-## Local development
+## Development
 
-**torrent-service:**
 ```bash
-# Requires JWT_SECRET, AUTH_USERNAME, AUTH_PASSWORD in .env (defaults in the dev .env).
-go run ./cmd/server
+go vet ./... && go test ./...          # conversion tests need ffmpeg
+cd desktop && cargo test && cargo run
 ```
 
-**frontend:**
-```bash
-cd frontend
-npm install
-npm run dev             # http://localhost:3000 (proxies /api via NEXT_PUBLIC_API_URL)
 ```
-Point the UI at the local backend with `NEXT_PUBLIC_API_URL=http://localhost:8081 npm run dev`,
-or leave it unset and run behind the nginx proxy in Compose.
-
-## Project structure
-
-```
-cmd/server/main.go             # entry point
-configs/                       # env-driven config
-internal/
-  app/torrent/                 # client, state, service, SSE hub, event handler
-  app/web/                     # HTTP server, routes, JWT middleware
-  app/auth/                    # JWT issue/verify, bcrypt credentials
-  app/web/handlers/            # REST + SSE handlers
-  app/filesystem/              # file browsing + path-safety
-  pkg/{httphelpers,filehelpers}/
-frontend/                      # Next.js app
-Dockerfile                     # torrent-service image (no ffmpeg)
-docker-compose.yml             # torrent-service + jellyfin + frontend
+cmd/server/               entry point
+configs/                  settings from the environment
+internal/app/torrent/     torrent client, queue, state
+internal/app/library/     channels, positions, media probing and conversion
+internal/app/web/         routes and API; pages/ is the web page (html/template + htmx)
+internal/app/auth/        sessions and the player token
+tv/                       Samsung TV app
+desktop/                  PC app
 ```

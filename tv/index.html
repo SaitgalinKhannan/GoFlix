@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1920">
+  <title>GoFlix</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="$WEBAPIS/webapis/webapis.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <!-- The film is drawn by the TV itself, behind the page. -->
+  <object id="film" type="application/avplayer"></object>
+
+  <div id="snow"><canvas width="320" height="180"></canvas></div>
+
+  <div id="card" class="on">
+    <div class="bars"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <h1>GoFlix</h1>
+    <p></p>
+  </div>
+
+  <section id="plate" hidden>
+    <div class="number"></div>
+    <div class="about">
+      <div class="state"></div>
+      <h2></h2>
+      <p class="meta"></p>
+      <div class="line"><i></i></div>
+      <div class="times"><span class="now"></span><span class="end"></span><span class="total"></span></div>
+    </div>
+  </section>
+
+  <nav id="rail" hidden><div></div></nav>
+  <nav id="list" hidden>
+    <h1></h1>
+    <div class="window"><div class="films"></div></div>
+    <p>Стрелками выбери фильм, OK включит его. «Назад» дважды закроет GoFlix.</p>
+  </nav>
+  <section id="options" hidden></section>
+  <div id="digits" hidden></div>
+  <div id="toast" hidden></div>
+</body>
+</html>

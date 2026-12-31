@@ -1,0 +1,16 @@
+{{define "login"}}{{template "head" "GoFlix: вход"}}
+</head>
+<body>
+<main class="login">
+  {{template "bars"}}
+  <form method="post" action="/login">
+    <h1>GoFlix</h1>
+    {{with .Error}}<p class="err" role="alert">{{.}}</p>{{end}}
+    <label>Логин<input class="field" name="username" value="{{.Username}}" autocomplete="username" autocapitalize="none" required {{if not .Username}}autofocus{{end}}></label>
+    <label>Пароль<input class="field" name="password" type="password" autocomplete="current-password" required {{if .Username}}autofocus{{end}}></label>
+    <button class="btn main">Войти</button>
+  </form>
+</main>
+</body>
+</html>
+{{end}}

@@ -1,0 +1,87 @@
+/* The same test card as on the web page: a channel is a colour and a big number.
+   The TV of 2020 runs Chromium 69: no flex gap, no inset, no aspect-ratio. */
+@font-face { font-family: Unbounded; src: url(fonts/unbounded-cyrillic.woff2) format("woff2"); font-weight: 200 900; unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: Unbounded; src: url(fonts/unbounded-latin.woff2) format("woff2"); font-weight: 200 900; unicode-range: U+0000-00FF, U+2000-206F, U+20AC, U+2122; }
+@font-face { font-family: Golos; src: url(fonts/golos-text-cyrillic.woff2) format("woff2"); font-weight: 400 900; unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: Golos; src: url(fonts/golos-text-latin.woff2) format("woff2"); font-weight: 400 900; unicode-range: U+0000-00FF, U+2000-206F, U+20AC, U+2122; }
+
+:root { --ink: #15130f; --panel: #211e18; --cream: #f3ecdd; --dim: #c3b9a5; --c: #f2c83f; --display: Unbounded, sans-serif; }
+.c0 { --c: #f2c83f; } .c1 { --c: #5bc4cd; } .c2 { --c: #84c96a; }
+.c3 { --c: #e385b8; } .c4 { --c: #f2745c; } .c5 { --c: #85a3f5; }
+
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+html { font-size: calc(100vw / 120); } /* 16px on a 1920 screen */
+body { width: 100vw; height: 100vh; overflow: hidden; background: transparent; color: var(--cream); font: 1.75rem/1.35 Golos, sans-serif; }
+body > * { position: absolute; }
+#film { left: 0; top: 0; width: 100%; height: 100%; }
+
+/* Snow between channels, tinted with the colour of the next one */
+#snow { left: 0; top: 0; width: 100%; height: 100%; background: var(--c); display: none; }
+#snow.on { display: block; }
+#snow canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+
+/* Messages: the test card itself */
+#card { left: 0; top: 0; width: 100%; height: 100%; background: var(--ink); display: none; }
+#card.on { display: block; }
+#card .bars { display: flex; height: 58%; }
+#card .bars i { flex: 1; }
+.bars i:nth-child(1) { background: #f2c83f; } .bars i:nth-child(2) { background: #5bc4cd; } .bars i:nth-child(3) { background: #84c96a; }
+.bars i:nth-child(4) { background: #e385b8; } .bars i:nth-child(5) { background: #f2745c; } .bars i:nth-child(6) { background: #85a3f5; }
+#card h1 { margin: 4rem 6rem 1rem; font: 700 4.5rem/1.15 var(--display); }
+#card p { margin: 0 6rem; max-width: 80rem; font-size: 2.25rem; color: var(--dim); }
+
+/* What is on: number, title, progress */
+#plate { left: 0; right: 0; bottom: 0; padding: 14rem 6rem 3.5rem; display: flex; align-items: flex-end;
+  background: linear-gradient(rgba(21,19,15,0), rgba(21,19,15,.82) 42%, rgba(21,19,15,.96)); }
+#plate .number { flex: none; min-width: 15rem; height: 15rem; padding: 0 2rem; margin-right: 3rem; background: var(--c); color: var(--ink);
+  font: 800 9rem/15rem var(--display); text-align: center; }
+#plate .about { flex: 1; min-width: 0; }
+#plate .state { float: right; margin-left: 3rem; font-weight: 600; font-size: 2rem; line-height: 3.9rem; }
+#plate h2 { font: 700 3.25rem/1.2 var(--display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#plate .meta { height: 2.4rem; margin: .4rem 0 1.4rem; color: var(--dim); }
+#plate .line { height: 1rem; background: rgba(243,236,221,.24); }
+#plate .line i { display: block; height: 100%; width: 0; background: var(--c); }
+#plate .times { display: flex; justify-content: space-between; margin-top: .7rem; font-variant-numeric: tabular-nums; }
+#plate .end { color: var(--dim); }
+#plate.seeking .now { font-weight: 700; color: var(--c); }
+
+/* The drum of channels */
+#rail { left: 0; top: 0; bottom: 0; width: 62rem; overflow: hidden; background: linear-gradient(90deg, rgba(21,19,15,.96) 60%, rgba(21,19,15,0)); }
+#rail > div { position: absolute; left: 0; top: 50%; width: 46rem; margin-top: -4.5rem; transition: transform .16s ease-out; }
+#rail .row { display: flex; align-items: center; height: 9rem; padding-left: 6rem; border-bottom: .125rem solid rgba(243,236,221,.1); }
+#rail .row b { flex: none; width: 8.5rem; font: 800 3.5rem/1 var(--display); color: var(--c); }
+#rail .row div { min-width: 0; padding-right: 2rem; }
+#rail .row strong, #rail .row span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#rail .row strong { font-size: 2.1rem; font-weight: 600; line-height: 1.3; }
+#rail .row span { font-size: 1.6rem; color: var(--dim); }
+#rail .row.on { width: 54rem; background: var(--c); color: var(--ink); border-color: transparent; }
+#rail .row.on b, #rail .row.on span { color: var(--ink); }
+#rail .row.on b { font-size: 5rem; }
+
+/* All films */
+#list { left: 0; top: 0; width: 100%; height: 100%; padding: 4rem 6rem 0; background: rgba(21,19,15,.95); }
+#list h1 { height: 7rem; font: 700 3.25rem/1.2 var(--display); }
+#list .window { height: 48.5rem; margin: 0 -1rem; padding: 0 1rem; overflow: hidden; }
+#list .films { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); grid-gap: 1.5rem; transition: transform .16s ease-out; }
+#list .film { position: relative; height: 23.5rem; padding: 2rem 2rem 2.6rem; overflow: hidden; background: #332e25; display: flex; flex-direction: column; }
+#list .film b { font: 800 6.5rem/1 var(--display); letter-spacing: -.04em; color: var(--c); }
+#list .film strong { margin-top: auto; max-height: 5.2rem; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 2rem; font-weight: 600; line-height: 1.3; }
+#list .film span { height: 2.2rem; margin-top: .4rem; font-size: 1.6rem; line-height: 2.2rem; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#list .film i { position: absolute; left: 0; bottom: 0; height: .8rem; background: var(--c); }
+#list .film.on { background: var(--c); color: var(--ink); }
+#list .film.on b, #list .film.on span { color: var(--ink); }
+#list .film.on i { background: var(--ink); }
+#list p { padding-top: 2rem; color: var(--dim); }
+
+/* Episode and sound */
+#options { right: 6rem; bottom: 24rem; width: 56rem; background: var(--panel); border-top: 1rem solid var(--c); }
+#options div { display: flex; align-items: center; height: 6.5rem; padding: 0 2.5rem; }
+#options div b { flex: none; width: 14rem; font-weight: 600; }
+#options div span { flex: 1; min-width: 0; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#options div.on { background: var(--c); color: var(--ink); }
+#options div.on.many span::before { content: "‹  "; white-space: pre; }
+#options div.on.many span::after { content: "  ›"; white-space: pre; }
+
+#digits { right: 6rem; top: 4rem; min-width: 15rem; padding: 0 2rem; background: var(--cream); color: var(--ink); font: 800 9rem/14rem var(--display); text-align: center; }
+#toast { right: 6rem; top: 4rem; max-width: 60rem; padding: 1.6rem 2.4rem; background: var(--cream); color: var(--ink); font-weight: 600; }

@@ -11,5 +11,7 @@ __pycache__
 vendor/
 server
 
-# Frontend (built in its own container)
-frontend/
+# Built separately
+/desktop/
+/tv/
+/.playwright-mcp/

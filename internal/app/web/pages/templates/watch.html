@@ -1,0 +1,32 @@
+{{define "watch"}}{{template "head" .Channel.Title}}
+  <script src="{{asset "player.js"}}" defer></script>
+</head>
+<body>
+<main class="watch c{{.Channel.Color}}" id="player" data-channel="{{json .Channel}}">
+  <video playsinline></video>
+  <div class="hud">
+    <header class="hud-top">
+      <a class="tool" href="/" aria-label="К каналам">{{template "icon" "arrow-left"}}</a>
+      <span class="hud-num">{{.Channel.Number}}</span>
+      <div class="hud-title">{{.Channel.Title}}<small id="episode">{{.Channel.Episode}}</small></div>
+      <a class="tool" href="/watch/{{.Previous}}" aria-label="Предыдущий канал">{{template "icon" "chevron-up"}}</a>
+      <a class="tool" href="/watch/{{.Next}}" aria-label="Следующий канал">{{template "icon" "chevron-down"}}</a>
+    </header>
+    <p class="hud-note" id="note" role="status">Включаю…</p>
+    <div class="hud-bottom">
+      <div class="hud-menu" id="qualities" role="group" aria-label="Качество" hidden></div>
+      <div class="hud-keys">
+        <button class="tool jump" id="quality" aria-label="Качество" aria-expanded="false" aria-controls="qualities"></button>
+        <button class="tool jump" id="back" aria-label="Назад на 15 секунд">−15</button>
+        <button class="tool play" id="play" aria-label="Пауза или продолжить">{{template "icon" "play"}}</button>
+        <button class="tool jump" id="forward" aria-label="Вперёд на 30 секунд">+30</button>
+        <button class="tool" id="full" aria-label="На весь экран">{{template "icon" "maximize"}}</button>
+      </div>
+      <input type="range" id="seek" min="0" max="{{.Channel.Duration}}" step="1" value="{{.Channel.Position}}" aria-label="Перемотка">
+      <div class="hud-time"><span id="now">{{clock .Channel.Position}}</span><span id="total">{{clock .Channel.Duration}}</span></div>
+    </div>
+  </div>
+</main>
+</body>
+</html>
+{{end}}

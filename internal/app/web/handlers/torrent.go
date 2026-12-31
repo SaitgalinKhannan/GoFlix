@@ -3,16 +3,46 @@ package handlers
 import (
 	"GoFlix/internal/app/torrent"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 )
 
 const maxUploadBytes = 5 << 20 // 5 MB cap for .torrent files
+
+// ErrNothingToAdd means the form had neither a magnet link nor a file.
+var ErrNothingToAdd = errors.New("provide a 'magnet' field or a 'file' .torrent upload")
+
+// AddFromForm adds a torrent from a multipart form: a "magnet" field takes
+// precedence over a "file" with a .torrent.
+func AddFromForm(service *torrent.Service, w http.ResponseWriter, r *http.Request) (*torrent.TorrentStatus, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+		return nil, fmt.Errorf("failed to parse multipart form: %w", err)
+	}
+	if magnet := strings.TrimSpace(r.FormValue("magnet")); magnet != "" {
+		return service.AddMagnet(magnet)
+	}
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		return nil, ErrNothingToAdd
+	}
+	defer file.Close()
+	tmpPath, magnet, err := saveTorrentFile(file, header.Filename)
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmpPath)
+	return service.AddFile(tmpPath, magnet)
+}
 
 // AddTorrentHandler adds a torrent via multipart/form-data.
 // Accepts either a "magnet" field (string) or a "file" field (.torrent file).
@@ -22,40 +52,7 @@ func AddTorrentHandler(service *torrent.Service) http.HandlerFunc {
 		ct := r.Header.Get("Content-Type")
 
 		if isMultipart(ct) {
-			r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
-			if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
-				http.Error(w, "failed to parse multipart form: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-
-			// Magnet takes precedence if present.
-			if magnet := r.FormValue("magnet"); magnet != "" {
-				status, err := service.AddMagnet(magnet)
-				if err != nil {
-					log.Println(err)
-					http.Error(w, err.Error(), http.StatusBadRequest)
-					return
-				}
-				writeJSON(w, http.StatusCreated, status)
-				return
-			}
-
-			// Otherwise expect a .torrent file.
-			file, header, err := r.FormFile("file")
-			if err != nil {
-				http.Error(w, "provide a 'magnet' field or a 'file' .torrent upload", http.StatusBadRequest)
-				return
-			}
-			defer file.Close()
-
-			tmpPath, magnet, err := saveTorrentFile(file, header.Filename)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			defer os.Remove(tmpPath)
-
-			status, err := service.AddFile(tmpPath, magnet)
+			status, err := AddFromForm(service, w, r)
 			if err != nil {
 				log.Println(err)
 				http.Error(w, err.Error(), http.StatusBadRequest)

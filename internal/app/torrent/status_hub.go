@@ -7,7 +7,7 @@ import (
 
 // StatusHub fans out torrent status snapshots to all subscribed SSE clients.
 type StatusHub struct {
-	mu        sync.RWMutex
+	mu        sync.Mutex
 	clients   map[chan []byte]struct{}
 	lastBatch []byte // most recent snapshot, sent to new subscribers
 }
@@ -43,13 +43,13 @@ func (h *StatusHub) Broadcast(statuses []TorrentStatus) {
 	if err != nil {
 		return
 	}
-	h.mu.RLock()
+	h.mu.Lock()
 	h.lastBatch = append([]byte(nil), data...)
 	clients := make([]chan []byte, 0, len(h.clients))
 	for ch := range h.clients {
 		clients = append(clients, ch)
 	}
-	h.mu.RUnlock()
+	h.mu.Unlock()
 
 	for _, ch := range clients {
 		select {
