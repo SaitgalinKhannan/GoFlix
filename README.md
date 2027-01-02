@@ -16,6 +16,21 @@ torrents ──► server on the laptop (Go) ──┬──► Samsung TV app  
   is left alone unless the TV cannot decode it either.
 - No accounts and no password at home. A password can be set, see below.
 
+## Which app is which
+
+Everything talks to the same Go server. Only the server stores films and state;
+the other apps are different screens for watching and managing it.
+
+| Where | What it is | Where the code is | How it is installed | What it is for |
+| --- | --- | --- | --- | --- |
+| Machine with the films | **Server** — one Go process: torrent client, queue, channels, positions, sound and video conversion, HTTP API | `cmd/server/`, `configs/`, `internal/{app,pkg}/` | `./install.sh` locally, or `./deploy.sh user@host` to another computer | Downloads films, keeps channel numbers and viewing positions, serves the page and the API on port 8081 |
+| Any browser | **Web page (server console)** — built into the server, no separate install | `internal/app/web/pages/` (`templates/`, `static/`) | Open `http://<server>:8081` | The download manager: live torrent list and speeds, add a magnet or `.torrent`, speed limits, "Проверить файлы", settings, plus the browser player |
+| Phone | **PWA** — the same web page added to the home screen | `internal/app/web/pages/static/{manifest.webmanifest,sw.js,offline.html}` | "Add to Home screen" over HTTPS (Tailscale or Cloudflare Tunnel, see HTTPS above) | Watch channels in the browser `<video>` with HLS quality choice; on Android, share magnet links to GoFlix |
+| Samsung TV (Tizen 5.0+) | **TV widget** — standalone Tizen app | `tv/` (`app.js`, `index.html`, `style.css`, `build.sh`) | `tv/build.sh http://<server>:8081 <TV address>` (Tizen Studio CLI + TV certificate) | Watch channels with the remote (▲▼, 0–9, OK), switch episodes and audio tracks, resume where you left off |
+| Linux PC | **Desktop app** — native Rust + egui + libmpv2 (the old Tauri shell was replaced by it) | `desktop/` (`src/`, `Cargo.toml`, `install.sh`, `goflix.desktop`, `icon.png`) | `desktop/install.sh` on the PC where you want the icon and the player | Both the download manager (torrent list, speeds, add magnet / `.torrent`) **and** watching: plays the original files with hardware decoding, subtitles and audio switching |
+
+The **web page and the desktop app are the two ways to manage downloads**. The TV widget and the phone PWA are for watching; both resume from the position saved by the server. Without a password the server accepts requests only from home addresses (`goflix.local`, an IP address, Tailscale), so open the web page at one of those, not at a public hostname.
+
 ## Server
 
 One program that runs as a service of the current user. It needs Go to build and
@@ -125,13 +140,28 @@ addresses in the router, so that they do not.
 
 ## PC app (`desktop/`)
 
-Rust, egui and mpv: plays the original files with hardware decoding, shows
-subtitles, manages downloads.
+Native Rust, egui and mpv — the replacement for the earlier Tauri shell. It is
+**not** a browser page: it installs as a normal desktop program with a "GoFlix"
+icon in the application menu. It shows both the channels and the download list,
+accepts new magnets and `.torrent` files, and plays the original files with
+hardware decoding and subtitles.
 
 ```bash
-sudo apt install libmpv2     # the player library
-desktop/install.sh           # needs Rust; installs into ~/.local
+sudo apt install libmpv2     # runtime library needed by mpv
+desktop/install.sh           # needs Rust; builds and installs into ~/.local
 ```
+
+`install.sh` puts the binary into `~/.local/bin/goflix`, the icon into
+`~/.local/share/icons/hicolor/192x192/apps/goflix.png` and the launcher into
+`~/.local/share/applications/goflix.desktop`. Run it on every PC where you want
+the app and its icon; without `libmpv2` the binary will not start.
+
+On the first launch the app asks for **"Адрес сервера"** and defaults to
+`http://goflix.local`. If that name does not resolve on this PC, enter the
+address of the machine running the server: `http://localhost:8081` on the server
+itself, `http://192.168.0.113:8081` / `http://goflix.local` in the home network,
+or `http://<server>:8081` over Tailscale. No login is needed when the server has
+no password; the address is remembered in `~/.config/goflix/settings.json`.
 
 Keys: ▲▼ channels, ◀▶ 10 seconds, Space pause, F full screen, A sound, S
 subtitles, +/− volume, digits, Esc back. `GOFLIX_MPV="hwdec=no"` passes options to
@@ -139,8 +169,9 @@ mpv if the video card misbehaves.
 
 ## Phone
 
-Open the page and choose "Add to Home screen". On Android, magnet links can then
-be shared to GoFlix. The player is the browser's own `<video>` with our buttons.
+Open the page over HTTPS and choose "Add to Home screen"; browsers only install a
+PWA over HTTPS (see above). On Android, magnet links can then be shared to
+GoFlix. The player is the browser's own `<video>` with our buttons.
 
 The quality button of the player offers 720p, 1080p and the picture from the file
 (4K if the film has it). The first two are converted while playing, on the
